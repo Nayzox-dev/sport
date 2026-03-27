@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Tour de terrain</title>
+<title>Quart de chrono</title>
 <style>
 :root{
   --bg:#0b0b0c;
@@ -84,7 +84,7 @@ input{
 }
 .actions{
   display:grid;
-  grid-template-columns:1fr 1fr 1fr;
+  grid-template-columns:1fr 1fr;
   gap:10px;
 }
 button{
@@ -105,12 +105,6 @@ button:active{
   color:#0b0b0c;
   border-color:var(--text);
 }
-.note{
-  margin-top:16px;
-  color:var(--muted);
-  font-size:12px;
-  line-height:1.4;
-}
 .flash{
   animation:flash 160ms ease-out;
 }
@@ -118,11 +112,17 @@ button:active{
   0%{box-shadow:0 0 0 0 rgba(255,255,255,0.45)}
   100%{box-shadow:0 0 0 22px rgba(255,255,255,0)}
 }
+.note{
+  margin-top:16px;
+  color:var(--muted);
+  font-size:12px;
+  line-height:1.4;
+}
 </style>
 </head>
 <body>
 <div class="app" id="app">
-  <h1>Tour de terrain</h1>
+  <h1>Quart de chrono</h1>
 
   <div class="row">
     <div class="field">
@@ -135,17 +135,16 @@ button:active{
     </div>
   </div>
 
-  <div class="timer" id="display">02:00</div>
-  <div class="sub" id="status">1 bip à chaque quart</div>
+  <div class="timer" id="display">00:30</div>
+  <div class="sub" id="status">Bip toutes les 30s</div>
 
   <div class="actions">
     <button class="primary" id="start">Démarrer</button>
-    <button id="pause">Pause</button>
-    <button id="reset">Reset</button>
+    <button id="stop">Stop</button>
   </div>
 
   <div class="note">
-    Exemple : 2:00 = bip à 0:30, 1:00, 1:30 et fin.
+    Le chrono affiché repart en boucle jusqu’à Stop.
   </div>
 </div>
 
@@ -154,47 +153,26 @@ const minutesInput = document.getElementById('minutes')
 const secondsInput = document.getElementById('seconds')
 const display = document.getElementById('display')
 const statusEl = document.getElementById('status')
-const app = document.getElementById('app')
 const startBtn = document.getElementById('start')
-const pauseBtn = document.getElementById('pause')
-const resetBtn = document.getElementById('reset')
+const stopBtn = document.getElementById('stop')
+const app = document.getElementById('app')
 
 let audioCtx = null
 let running = false
-let totalMs = 120000
-let remainingMs = 120000
-let startTs = 0
-let baseRemainingMs = 120000
+let intervalMs = 30000
+let cycleStart = 0
 let rafId = 0
-let quarterMs = 30000
-let nextQuarterIndex = 1
+let beepDone = false
 
 function pad(n){
   return String(n).padStart(2,'0')
 }
 
 function format(ms){
-  const safe = Math.max(0, Math.ceil(ms / 1000))
-  const m = Math.floor(safe / 60)
-  const s = safe % 60
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000))
+  const m = Math.floor(totalSeconds / 60)
+  const s = totalSeconds % 60
   return `${pad(m)}:${pad(s)}`
-}
-
-function readTotalMs(){
-  const m = Math.max(0, parseInt(minutesInput.value || '0', 10))
-  const s = Math.max(0, Math.min(59, parseInt(secondsInput.value || '0', 10)))
-  return (m * 60 + s) * 1000
-}
-
-function refreshFromInputs(){
-  if(running) return
-  totalMs = readTotalMs()
-  remainingMs = totalMs
-  baseRemainingMs = totalMs
-  quarterMs = totalMs / 4
-  nextQuarterIndex = 1
-  display.textContent = format(remainingMs)
-  statusEl.textContent = totalMs > 0 ? `1 bip toutes les ${format(quarterMs).replace(/^00:/,'')}` : 'Durée invalide'
 }
 
 function flash(){
@@ -212,118 +190,89 @@ function ensureAudio(){
   }
 }
 
-function beep(freq = 880, duration = 0.08, gainValue = 0.03){
+function beep(){
   if(!audioCtx) return
   const now = audioCtx.currentTime
   const osc = audioCtx.createOscillator()
   const gain = audioCtx.createGain()
   osc.type = 'sine'
-  osc.frequency.value = freq
+  osc.frequency.value = 880
   gain.gain.setValueAtTime(0.0001, now)
-  gain.gain.exponentialRampToValueAtTime(gainValue, now + 0.01)
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration)
+  gain.gain.exponentialRampToValueAtTime(0.03, now + 0.01)
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08)
   osc.connect(gain)
   gain.connect(audioCtx.destination)
   osc.start(now)
-  osc.stop(now + duration + 0.02)
+  osc.stop(now + 0.1)
   flash()
 }
 
-function finalBeep(){
-  beep(1046, 0.10, 0.04)
-  setTimeout(() => beep(1318, 0.12, 0.04), 140)
+function readIntervalMs(){
+  const m = Math.max(0, parseInt(minutesInput.value || '0', 10))
+  const s = Math.max(0, Math.min(59, parseInt(secondsInput.value || '0', 10)))
+  const totalMs = (m * 60 + s) * 1000
+  return totalMs > 0 ? totalMs / 4 : 0
 }
 
-function stopLoop(){
-  if(rafId){
-    cancelAnimationFrame(rafId)
-    rafId = 0
-  }
+function refreshPreview(){
+  if(running) return
+  intervalMs = readIntervalMs()
+  display.textContent = intervalMs > 0 ? format(intervalMs) : '00:00'
+  statusEl.textContent = intervalMs > 0 ? `Bip toutes les ${format(intervalMs).replace(/^00:/,'')}` : 'Durée invalide'
 }
 
 function tick(now){
   if(!running) return
 
-  const elapsed = now - startTs
-  remainingMs = Math.max(0, baseRemainingMs - elapsed)
-  display.textContent = format(remainingMs)
+  const elapsed = now - cycleStart
+  const remaining = intervalMs - elapsed
 
-  const doneMs = totalMs - remainingMs
-
-  while(nextQuarterIndex <= 3 && doneMs >= quarterMs * nextQuarterIndex){
+  if(remaining <= 120 && !beepDone){
     beep()
-    nextQuarterIndex++
+    beepDone = true
   }
 
-  const nextMarkMs = quarterMs * nextQuarterIndex
-  if(remainingMs <= 0){
-    finalBeep()
-    running = false
-    stopLoop()
-    statusEl.textContent = 'Terminé'
+  if(remaining <= 0){
+    cycleStart = now
+    beepDone = false
+    display.textContent = format(intervalMs)
+    statusEl.textContent = `Bip toutes les ${format(intervalMs).replace(/^00:/,'')}`
+    rafId = requestAnimationFrame(tick)
     return
   }
 
-  if(nextQuarterIndex <= 3){
-    const untilNext = Math.max(0, nextMarkMs - doneMs)
-    statusEl.textContent = `Prochain bip dans ${format(untilNext).replace(/^00:/,'')}`
-  }else{
-    statusEl.textContent = `Fin dans ${format(remainingMs).replace(/^00:/,'')}`
-  }
-
+  display.textContent = format(remaining)
+  statusEl.textContent = `Prochain bip dans ${format(remaining).replace(/^00:/,'')}`
   rafId = requestAnimationFrame(tick)
 }
 
 function start(){
-  totalMs = readTotalMs()
-  if(totalMs <= 0) return
+  intervalMs = readIntervalMs()
+  if(intervalMs <= 0) return
   ensureAudio()
-  if(audioCtx && audioCtx.state === 'suspended'){
-    audioCtx.resume()
-  }
-  if(!running){
-    if(remainingMs <= 0 || remainingMs > totalMs){
-      remainingMs = totalMs
-      baseRemainingMs = totalMs
-    }
-    quarterMs = totalMs / 4
-    const doneMs = totalMs - remainingMs
-    nextQuarterIndex = Math.floor(doneMs / quarterMs) + 1
-    if(nextQuarterIndex < 1) nextQuarterIndex = 1
-    startTs = performance.now()
-    baseRemainingMs = remainingMs
-    running = true
-    stopLoop()
-    rafId = requestAnimationFrame(tick)
-  }
+  running = true
+  cycleStart = performance.now()
+  beepDone = false
+  cancelAnimationFrame(rafId)
+  display.textContent = format(intervalMs)
+  statusEl.textContent = `Bip toutes les ${format(intervalMs).replace(/^00:/,'')}`
+  rafId = requestAnimationFrame(tick)
 }
 
-function pause(){
-  if(!running) return
+function stop(){
   running = false
-  stopLoop()
-  statusEl.textContent = 'En pause'
+  cancelAnimationFrame(rafId)
+  intervalMs = readIntervalMs()
+  display.textContent = intervalMs > 0 ? format(intervalMs) : '00:00'
+  statusEl.textContent = intervalMs > 0 ? `Bip toutes les ${format(intervalMs).replace(/^00:/,'')}` : 'Durée invalide'
 }
 
-function reset(){
-  running = false
-  stopLoop()
-  totalMs = readTotalMs()
-  remainingMs = totalMs
-  baseRemainingMs = totalMs
-  quarterMs = totalMs / 4
-  nextQuarterIndex = 1
-  display.textContent = format(remainingMs)
-  statusEl.textContent = totalMs > 0 ? `1 bip toutes les ${format(quarterMs).replace(/^00:/,'')}` : 'Durée invalide'
-}
-
-minutesInput.addEventListener('input', refreshFromInputs)
-secondsInput.addEventListener('input', refreshFromInputs)
+minutesInput.addEventListener('input', refreshPreview)
+secondsInput.addEventListener('input', refreshPreview)
 startBtn.addEventListener('click', start)
-pauseBtn.addEventListener('click', pause)
-resetBtn.addEventListener('click', reset)
+stopBtn.addEventListener('click', stop)
 
-refreshFromInputs()
+refreshPreview()
 </script>
 </body>
 </html>
