@@ -142,10 +142,7 @@ button:active{
     <button class="primary" id="start">Démarrer</button>
     <button id="stop">Stop</button>
   </div>
-
-  <div class="note">
-    Le chrono affiché repart en boucle jusqu’à Stop.
-  </div>
+  
 </div>
 
 <script>
@@ -157,12 +154,17 @@ const startBtn = document.getElementById('start')
 const stopBtn = document.getElementById('stop')
 const app = document.getElementById('app')
 
-let audioCtx = null
 let running = false
 let intervalMs = 30000
 let cycleStart = 0
 let rafId = 0
 let beepDone = false
+let unlocked = false
+
+const beepUrl = 'beep.mp3'
+const warmupAudio = new Audio(beepUrl)
+warmupAudio.preload = 'auto'
+warmupAudio.playsInline = true
 
 function pad(n){
   return String(n).padStart(2,'0')
@@ -181,32 +183,6 @@ function flash(){
   app.classList.add('flash')
 }
 
-function ensureAudio(){
-  if(!audioCtx){
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)()
-  }
-  if(audioCtx.state === 'suspended'){
-    audioCtx.resume()
-  }
-}
-
-function beep(){
-  if(!audioCtx) return
-  const now = audioCtx.currentTime
-  const osc = audioCtx.createOscillator()
-  const gain = audioCtx.createGain()
-  osc.type = 'sine'
-  osc.frequency.value = 880
-  gain.gain.setValueAtTime(0.0001, now)
-  gain.gain.exponentialRampToValueAtTime(0.03, now + 0.01)
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08)
-  osc.connect(gain)
-  gain.connect(audioCtx.destination)
-  osc.start(now)
-  osc.stop(now + 0.1)
-  flash()
-}
-
 function readIntervalMs(){
   const m = Math.max(0, parseInt(minutesInput.value || '0', 10))
   const s = Math.max(0, Math.min(59, parseInt(secondsInput.value || '0', 10)))
@@ -221,14 +197,39 @@ function refreshPreview(){
   statusEl.textContent = intervalMs > 0 ? `Bip toutes les ${format(intervalMs).replace(/^00:/,'')}` : 'Durée invalide'
 }
 
+async function unlockAudio(){
+  if(unlocked) return true
+  try{
+    warmupAudio.muted = true
+    warmupAudio.currentTime = 0
+    await warmupAudio.play()
+    warmupAudio.pause()
+    warmupAudio.currentTime = 0
+    warmupAudio.muted = false
+    unlocked = true
+    return true
+  }catch{
+    return false
+  }
+}
+
+function playBeep(){
+  const a = new Audio(beepUrl)
+  a.preload = 'auto'
+  a.playsInline = true
+  a.currentTime = 0
+  a.play().catch(() => {})
+  flash()
+}
+
 function tick(now){
   if(!running) return
 
   const elapsed = now - cycleStart
   const remaining = intervalMs - elapsed
 
-  if(remaining <= 120 && !beepDone){
-    beep()
+  if(remaining <= 150 && !beepDone){
+    playBeep()
     beepDone = true
   }
 
@@ -246,10 +247,14 @@ function tick(now){
   rafId = requestAnimationFrame(tick)
 }
 
-function start(){
+async function start(){
   intervalMs = readIntervalMs()
   if(intervalMs <= 0) return
-  ensureAudio()
+  const ok = await unlockAudio()
+  if(!ok){
+    statusEl.textContent = 'Audio bloqué par iPhone'
+    return
+  }
   running = true
   cycleStart = performance.now()
   beepDone = false
