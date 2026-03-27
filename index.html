@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tour de terrain</title>
+<style>
+:root{
+  --bg:#0b0b0c;
+  --card:#151517;
+  --text:#f5f5f5;
+  --muted:#8d8d93;
+  --line:#26262b;
+}
+*{box-sizing:border-box}
+html,body{
+  margin:0;
+  padding:0;
+  background:var(--bg);
+  color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text",Inter,system-ui,sans-serif;
+}
+body{
+  min-height:100vh;
+  display:grid;
+  place-items:center;
+  padding:24px;
+}
+.app{
+  width:min(100%,420px);
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:24px;
+  padding:24px;
+}
+h1{
+  margin:0 0 20px;
+  font-size:22px;
+  font-weight:700;
+  letter-spacing:-0.02em;
+}
+.row{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:12px;
+  margin-bottom:16px;
+}
+.field{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+label{
+  font-size:13px;
+  color:var(--muted);
+}
+input{
+  width:100%;
+  height:56px;
+  border:1px solid var(--line);
+  background:#0f0f11;
+  color:var(--text);
+  border-radius:16px;
+  padding:0 16px;
+  font-size:24px;
+  font-weight:700;
+  outline:none;
+}
+.timer{
+  text-align:center;
+  font-size:56px;
+  line-height:1;
+  font-weight:800;
+  letter-spacing:-0.04em;
+  margin:20px 0 10px;
+  font-variant-numeric:tabular-nums;
+}
+.sub{
+  text-align:center;
+  color:var(--muted);
+  font-size:14px;
+  min-height:20px;
+  margin-bottom:20px;
+}
+.actions{
+  display:grid;
+  grid-template-columns:1fr 1fr 1fr;
+  gap:10px;
+}
+button{
+  height:52px;
+  border:1px solid var(--line);
+  background:#0f0f11;
+  color:var(--text);
+  border-radius:16px;
+  font-size:15px;
+  font-weight:700;
+  cursor:pointer;
+}
+button:active{
+  transform:scale(0.99);
+}
+.primary{
+  background:var(--text);
+  color:#0b0b0c;
+  border-color:var(--text);
+}
+.note{
+  margin-top:16px;
+  color:var(--muted);
+  font-size:12px;
+  line-height:1.4;
+}
+.flash{
+  animation:flash 160ms ease-out;
+}
+@keyframes flash{
+  0%{box-shadow:0 0 0 0 rgba(255,255,255,0.45)}
+  100%{box-shadow:0 0 0 22px rgba(255,255,255,0)}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <h1>Tour de terrain</h1>
+
+  <div class="row">
+    <div class="field">
+      <label for="minutes">Minutes</label>
+      <input id="minutes" type="number" min="0" max="99" value="2" inputmode="numeric">
+    </div>
+    <div class="field">
+      <label for="seconds">Secondes</label>
+      <input id="seconds" type="number" min="0" max="59" value="0" inputmode="numeric">
+    </div>
+  </div>
+
+  <div class="timer" id="display">02:00</div>
+  <div class="sub" id="status">1 bip à chaque quart</div>
+
+  <div class="actions">
+    <button class="primary" id="start">Démarrer</button>
+    <button id="pause">Pause</button>
+    <button id="reset">Reset</button>
+  </div>
+
+  <div class="note">
+    Exemple : 2:00 = bip à 0:30, 1:00, 1:30 et fin.
+  </div>
+</div>
+
+<script>
+const minutesInput = document.getElementById('minutes')
+const secondsInput = document.getElementById('seconds')
+const display = document.getElementById('display')
+const statusEl = document.getElementById('status')
+const app = document.getElementById('app')
+const startBtn = document.getElementById('start')
+const pauseBtn = document.getElementById('pause')
+const resetBtn = document.getElementById('reset')
+
+let audioCtx = null
+let running = false
+let totalMs = 120000
+let remainingMs = 120000
+let startTs = 0
+let baseRemainingMs = 120000
+let rafId = 0
+let quarterMs = 30000
+let nextQuarterIndex = 1
+
+function pad(n){
+  return String(n).padStart(2,'0')
+}
+
+function format(ms){
+  const safe = Math.max(0, Math.ceil(ms / 1000))
+  const m = Math.floor(safe / 60)
+  const s = safe % 60
+  return `${pad(m)}:${pad(s)}`
+}
+
+function readTotalMs(){
+  const m = Math.max(0, parseInt(minutesInput.value || '0', 10))
+  const s = Math.max(0, Math.min(59, parseInt(secondsInput.value || '0', 10)))
+  return (m * 60 + s) * 1000
+}
+
+function refreshFromInputs(){
+  if(running) return
+  totalMs = readTotalMs()
+  remainingMs = totalMs
+  baseRemainingMs = totalMs
+  quarterMs = totalMs / 4
+  nextQuarterIndex = 1
+  display.textContent = format(remainingMs)
+  statusEl.textContent = totalMs > 0 ? `1 bip toutes les ${format(quarterMs).replace(/^00:/,'')}` : 'Durée invalide'
+}
+
+function flash(){
+  app.classList.remove('flash')
+  void app.offsetWidth
+  app.classList.add('flash')
+}
+
+function ensureAudio(){
+  if(!audioCtx){
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)()
+  }
+  if(audioCtx.state === 'suspended'){
+    audioCtx.resume()
+  }
+}
+
+function beep(freq = 880, duration = 0.08, gainValue = 0.03){
+  if(!audioCtx) return
+  const now = audioCtx.currentTime
+  const osc = audioCtx.createOscillator()
+  const gain = audioCtx.createGain()
+  osc.type = 'sine'
+  osc.frequency.value = freq
+  gain.gain.setValueAtTime(0.0001, now)
+  gain.gain.exponentialRampToValueAtTime(gainValue, now + 0.01)
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration)
+  osc.connect(gain)
+  gain.connect(audioCtx.destination)
+  osc.start(now)
+  osc.stop(now + duration + 0.02)
+  flash()
+}
+
+function finalBeep(){
+  beep(1046, 0.10, 0.04)
+  setTimeout(() => beep(1318, 0.12, 0.04), 140)
+}
+
+function stopLoop(){
+  if(rafId){
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+}
+
+function tick(now){
+  if(!running) return
+
+  const elapsed = now - startTs
+  remainingMs = Math.max(0, baseRemainingMs - elapsed)
+  display.textContent = format(remainingMs)
+
+  const doneMs = totalMs - remainingMs
+
+  while(nextQuarterIndex <= 3 && doneMs >= quarterMs * nextQuarterIndex){
+    beep()
+    nextQuarterIndex++
+  }
+
+  const nextMarkMs = quarterMs * nextQuarterIndex
+  if(remainingMs <= 0){
+    finalBeep()
+    running = false
+    stopLoop()
+    statusEl.textContent = 'Terminé'
+    return
+  }
+
+  if(nextQuarterIndex <= 3){
+    const untilNext = Math.max(0, nextMarkMs - doneMs)
+    statusEl.textContent = `Prochain bip dans ${format(untilNext).replace(/^00:/,'')}`
+  }else{
+    statusEl.textContent = `Fin dans ${format(remainingMs).replace(/^00:/,'')}`
+  }
+
+  rafId = requestAnimationFrame(tick)
+}
+
+function start(){
+  totalMs = readTotalMs()
+  if(totalMs <= 0) return
+  ensureAudio()
+  if(audioCtx && audioCtx.state === 'suspended'){
+    audioCtx.resume()
+  }
+  if(!running){
+    if(remainingMs <= 0 || remainingMs > totalMs){
+      remainingMs = totalMs
+      baseRemainingMs = totalMs
+    }
+    quarterMs = totalMs / 4
+    const doneMs = totalMs - remainingMs
+    nextQuarterIndex = Math.floor(doneMs / quarterMs) + 1
+    if(nextQuarterIndex < 1) nextQuarterIndex = 1
+    startTs = performance.now()
+    baseRemainingMs = remainingMs
+    running = true
+    stopLoop()
+    rafId = requestAnimationFrame(tick)
+  }
+}
+
+function pause(){
+  if(!running) return
+  running = false
+  stopLoop()
+  statusEl.textContent = 'En pause'
+}
+
+function reset(){
+  running = false
+  stopLoop()
+  totalMs = readTotalMs()
+  remainingMs = totalMs
+  baseRemainingMs = totalMs
+  quarterMs = totalMs / 4
+  nextQuarterIndex = 1
+  display.textContent = format(remainingMs)
+  statusEl.textContent = totalMs > 0 ? `1 bip toutes les ${format(quarterMs).replace(/^00:/,'')}` : 'Durée invalide'
+}
+
+minutesInput.addEventListener('input', refreshFromInputs)
+secondsInput.addEventListener('input', refreshFromInputs)
+startBtn.addEventListener('click', start)
+pauseBtn.addEventListener('click', pause)
+resetBtn.addEventListener('click', reset)
+
+refreshFromInputs()
+</script>
+</body>
+</html>
